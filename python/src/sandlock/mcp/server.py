@@ -153,28 +153,75 @@ _TOOL_DEFS: list[dict] = [
 # ---------------------------------------------------------------------------
 
 
-def _register_tools(sandbox: McpSandbox, workspace: str) -> None:
+_VALID_TOOL_NAMES: tuple[str, ...] = tuple(td["name"] for td in _TOOL_DEFS)
+
+
+def _parse_tools(raw: str) -> list[str]:
+    """Parse a comma-separated --tools value into a list of tool names."""
+    names = [part.strip() for part in raw.split(",") if part.strip()]
+    if not names:
+        valid = ", ".join(_VALID_TOOL_NAMES)
+        raise ValueError(f"--tools must name at least one tool. Valid tools: {valid}")
+    return names
+
+
+def _select_tool_defs(tools: list[str] | None) -> list[dict]:
+    """Validate and return the active tool definitions."""
+    if tools is None:
+        return list(_TOOL_DEFS)
+    known = set(_VALID_TOOL_NAMES)
+    unknown = [name for name in tools if name not in known]
+    if unknown:
+        valid = ", ".join(_VALID_TOOL_NAMES)
+        bad = ", ".join(unknown)
+        raise ValueError(f"Unknown tool(s): {bad}. Valid tools: {valid}")
+    selected = set(tools)
+    return [td for td in _TOOL_DEFS if td["name"] in selected]
+
+
+def _register_tools(
+    sandbox: McpSandbox,
+    workspace: str,
+    *,
+    tool_defs: list[dict] | None = None,
+    max_memory: str | None = None,
+) -> None:
     """Register built-in tools on the McpSandbox."""
-    for td in _TOOL_DEFS:
+    for td in _TOOL_DEFS if tool_defs is None else tool_defs:
+        caps = dict(td["capabilities_extra"](workspace))
+        if max_memory is not None:
+            caps["max_memory"] = max_memory
         sandbox.add_tool(
             td["name"],
             td["func"],
             description=td["description"],
-            capabilities=td["capabilities_extra"](workspace),
+            capabilities=caps,
             input_schema=td["input_schema"],
         )
 
 
-def create_server(workspace: str) -> tuple[Server, McpSandbox]:
+def create_server(
+    workspace: str,
+    *,
+    timeout: float = 30.0,
+    max_memory: str | None = None,
+    tools: list[str] | None = None,
+) -> tuple[Server, McpSandbox]:
     """Create and configure the MCP server.
 
     Returns:
         (server, sandbox) tuple.
     """
+    active_defs = _select_tool_defs(tools)
     os.makedirs(workspace, exist_ok=True)
 
-    sandbox = McpSandbox(workspace=workspace)
-    _register_tools(sandbox, workspace)
+    sandbox = McpSandbox(workspace=workspace, timeout=timeout)
+    _register_tools(
+        sandbox,
+        workspace,
+        tool_defs=active_defs,
+        max_memory=max_memory,
+    )
 
     server = Server(
         name="sandlock",
@@ -188,16 +235,16 @@ def create_server(workspace: str) -> tuple[Server, McpSandbox]:
     # -- list_tools handler --
     @server.list_tools()
     async def handle_list_tools() -> list[types.Tool]:
-        tools = []
-        for td in _TOOL_DEFS:
-            tools.append(
+        listed = []
+        for td in active_defs:
+            listed.append(
                 types.Tool(
                     name=td["name"],
                     description=td["description"],
                     inputSchema=td["input_schema"],
                 )
             )
-        return tools
+        return listed
 
     # -- call_tool handler --
     @server.call_tool()
@@ -291,10 +338,42 @@ def main() -> None:
         default=8080,
         help="Port to bind to for SSE transport (default: 8080)",
     )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Time limit in seconds per tool call (default: 30)",
+    )
+    parser.add_argument(
+        "--max-memory",
+        default=None,
+        help="Memory limit applied to every tool, e.g. 512M",
+    )
+    parser.add_argument(
+        "--tools",
+        default=None,
+        help=(
+            "Comma-separated tools to enable (default: all). "
+            f"Valid tools: {', '.join(_VALID_TOOL_NAMES)}"
+        ),
+    )
     args = parser.parse_args()
 
+    selected_tools: list[str] | None = None
+    if args.tools is not None:
+        try:
+            selected_tools = _parse_tools(args.tools)
+            _select_tool_defs(selected_tools)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     def run_with_workspace(workspace: str) -> None:
-        server, _ = create_server(workspace)
+        server, _ = create_server(
+            workspace,
+            timeout=args.timeout,
+            max_memory=args.max_memory,
+            tools=selected_tools,
+        )
         if args.transport == "sse":
             _run_sse(server, args.host, args.port)
         else:

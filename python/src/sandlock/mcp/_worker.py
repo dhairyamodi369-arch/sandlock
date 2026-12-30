@@ -40,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sandlock.mcp._worker")
     parser.add_argument("--syspath", default=None)
     parser.add_argument("--workspace", default=None)
+    parser.add_argument("--timeout", type=float, default=None)
     parser.add_argument("module")
     parser.add_argument("qualname")
     parser.add_argument("args_json")
@@ -54,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if ns.workspace is not None and _accepts(func, "workspace"):
         args["workspace"] = ns.workspace  # framework value wins
+    if ns.timeout is not None and _accepts(func, "timeout"):
+        args["timeout"] = ns.timeout  # framework value wins
 
     result = func(**args)
 

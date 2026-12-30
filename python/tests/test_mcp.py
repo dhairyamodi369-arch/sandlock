@@ -120,3 +120,100 @@ class TestCapabilitiesFromMcpTool:
         )
         caps = capabilities_from_mcp_tool(tool)
         assert caps == {"net_allow": ["foo.com:443"]}
+
+
+class TestServerCliOptions:
+
+    def test_defaults_unchanged(self, tmp_path):
+        pytest.importorskip("mcp")
+        from sandlock.mcp.server import create_server
+
+        _, sandbox = create_server(str(tmp_path))
+        assert sandbox._timeout == 30.0
+        assert set(sandbox.tools) == {
+            "shell", "python", "read_file", "write_file", "list_files",
+        }
+        assert sandbox.get_policy("python").max_memory == "256M"
+        assert sandbox.get_policy("shell").max_memory is None
+        assert sandbox.get_policy("read_file").max_memory is None
+
+    def test_timeout_and_max_memory_applied(self, tmp_path):
+        pytest.importorskip("mcp")
+        from sandlock.mcp.server import create_server
+
+        _, sandbox = create_server(
+            str(tmp_path),
+            timeout=65.0,
+            max_memory="512M",
+        )
+        assert sandbox._timeout == 65.0
+        for name in sandbox.tools:
+            assert sandbox.get_policy(name).max_memory == "512M"
+
+    def test_tools_filters_listed_and_callable(self, tmp_path):
+        import asyncio
+        pytest.importorskip("mcp")
+        from mcp import types
+        from sandlock.mcp.server import create_server
+
+        server, sandbox = create_server(
+            str(tmp_path),
+            tools=["read_file", "list_files"],
+        )
+        assert set(sandbox.tools) == {"read_file", "list_files"}
+
+        list_handler = server.request_handlers[types.ListToolsRequest]
+        listed = asyncio.run(list_handler(types.ListToolsRequest()))
+        assert [t.name for t in listed.root.tools] == ["read_file", "list_files"]
+
+        with pytest.raises(KeyError):
+            asyncio.run(sandbox.call_tool("shell", {"command": "echo hi"}))
+
+    def test_unknown_tool_raises_with_valid_names(self, tmp_path):
+        pytest.importorskip("mcp")
+        from sandlock.mcp.server import create_server
+
+        with pytest.raises(ValueError) as exc_info:
+            create_server(str(tmp_path), tools=["read_file", "nope"])
+        msg = str(exc_info.value)
+        assert "nope" in msg
+        for valid in ("shell", "python", "read_file", "write_file", "list_files"):
+            assert valid in msg
+
+    def test_worker_injects_timeout_into_shell(self, monkeypatch):
+        import subprocess
+        from sandlock.mcp import _builtins, _worker
+
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["timeout"] = kwargs["timeout"]
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        rc = _worker.main([
+            "--timeout", "45",
+            _builtins.__name__, "shell", '{"command": "echo ok"}',
+        ])
+        assert rc == 0
+        assert seen["timeout"] == 45.0
+
+    def test_help_lists_new_options(self, capsys):
+        import sys
+        pytest.importorskip("mcp")
+        from sandlock.mcp import server
+
+        old_argv = sys.argv
+        sys.argv = ["sandlock-mcp", "--help"]
+        try:
+            with pytest.raises(SystemExit) as exc:
+                server.main()
+            assert exc.value.code == 0
+        finally:
+            sys.argv = old_argv
+
+        out = capsys.readouterr().out
+        assert "--timeout" in out
+        assert "--max-memory" in out
+        assert "--tools" in out
+

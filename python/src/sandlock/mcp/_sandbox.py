@@ -238,9 +238,13 @@ class McpSandbox:
             sys.executable, _WORKER,
             "--syspath", entry.syspath,
             "--workspace", self._workspace,
+        ]
+        if timeout is not None:
+            cmd.extend(["--timeout", str(timeout)])
+        cmd.extend([
             entry.module, entry.qualname,
             json.dumps(args),
-        ]
+        ])
 
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(

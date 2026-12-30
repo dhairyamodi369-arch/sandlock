@@ -11,7 +11,7 @@ workspace path automatically (injected by McpSandbox).
 from __future__ import annotations
 
 
-def shell(command: str) -> str:
+def shell(command: str, *, timeout: float | None = 30) -> str:
     """Run a shell command and return stdout+stderr."""
     import subprocess
 
@@ -20,7 +20,7 @@ def shell(command: str) -> str:
         shell=True,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=timeout,
     )
     output = result.stdout
     if result.stderr:
